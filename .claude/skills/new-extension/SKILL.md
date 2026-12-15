@@ -25,8 +25,8 @@ them. Each changes what gets written.
 - **What the user must set.** Each config key is a field in Settings. Keep to the
   ones only the user can answer.
 - **Whether it needs more than `view`.** Only for a long-running service, signals
-  or hardware. Default to a view extension: a service can't take key presses yet,
-  and it needs the reviewers to grant a tier.
+  or hardware. Default to a view extension: a service needs the reviewers to grant
+  a tier, and only gets key presses from stack-nudge 2.11.0.
 
 Pick an `id` (`^[a-z0-9][a-z0-9-]{0,31}$`) that isn't already in `extensions/`.
 
