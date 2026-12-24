@@ -2,9 +2,10 @@
 #
 # Vendored from StackOneHQ/stack-nudge at 85d3b10, so this repo's packages
 # pass exactly the gate the host's own do. One change: capability_source reads
-# vendor/ExtensionManifest.swift, copied from the same commit, since there is
-# no panel/ here. Paths named in comments
-# (release.yml, docs/...) are that repo's. Refresh by copying it again.
+# vendor/ExtensionManifest.swift, since there is no panel/ here. That copy
+# follows stack-nudge's main, which no longer has this script, so refresh it
+# from panel/ExtensionManifest.swift whenever a capability is added. Paths
+# named in comments (release.yml, docs/...) are that repo's.
 #
 # Validate and package the extensions under extensions/ for a release.
 #

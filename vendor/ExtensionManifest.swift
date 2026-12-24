@@ -95,6 +95,26 @@ struct ExtensionManifest: Equatable {
     // One line for the Extensions list. From the manifest on disk, which is
     // what's installed; the index's copy is only for what isn't.
     var description: String = ""
+    // How long a service has to answer `hello` with `ready`. Most answer at
+    // once; one that compiles itself on first start (Away) can't, and the
+    // allowance has to cover a cold compile on a slow Mac, or every fresh
+    // install starts with a crash. Asked for in the manifest, so the rest
+    // keep the short one that catches a hang quickly.
+    var handshakeSeconds: TimeInterval = ExtensionManifest.defaultHandshakeSeconds
+    // Tools and event types offered to MCP clients; empty without an `mcp`
+    // block. Last and defaulted, like the rest.
+    var mcp = ExtensionMCP()
+    // Entries for the app's Debug menu (⌥ on the menu bar icon). Choosing one
+    // sends the extension its id as an action. Last and defaulted, like the rest.
+    var debug: [DebugEntry] = []
+
+    struct DebugEntry: Equatable {
+        let id: String
+        let label: String
+    }
+
+    static let maxDebugEntries = 8
+    static let maxDebugLabel = 40
 
     var tabEntry: ExtensionTab { ExtensionTab(id: id, label: tab.label) }
     var hasTab: Bool { surfaces.contains(.tab) }
@@ -126,6 +146,8 @@ struct ExtensionManifest: Equatable {
     // minute for as long as its tab is open. Nothing legitimate needs that, and
     // the value arrives from the package rather than from us.
     static let minimumIntervalSeconds = 5
+    static let defaultHandshakeSeconds: TimeInterval = 10
+    static let maximumHandshakeSeconds: TimeInterval = 120
 
     // Extensions live in their own environment namespace. See
     // ExtensionRuntime.environment for why a bare STACKNUDGE_ prefix was not a
@@ -214,6 +236,8 @@ struct ExtensionManifest: Equatable {
         case invalidConfigType(key: String, why: String)
         case unknownSurface(String)
         case noSurfaces
+        case invalidMCP(String)
+        case invalidDebug(String)
 
         var message: String {
             switch self {
@@ -233,6 +257,10 @@ struct ExtensionManifest: Equatable {
                 return "config key \"\(key)\" \(why)"
             case .unknownSurface(let name):
                 return "unknown surface \"\(name)\""
+            case .invalidMCP(let why):
+                return "mcp: \(why)"
+            case .invalidDebug(let why):
+                return "debug: \(why)"
             case .noSurfaces:
                 return "surfaces is empty; it needs \"tab\", \"settings\" or both"
             }
@@ -302,6 +330,20 @@ struct ExtensionManifest: Equatable {
             }
             if !capabilities.contains(capability) { capabilities.append(capability) }
         }
+        let debug: [DebugEntry]
+        switch Self.debugEntries(decoded.debug ?? []) {
+        case .success(let entries): debug = entries
+        case .failure(let failure): return .failure(failure)
+        }
+
+        // The `mcp` block holds JSON Schemas, which Codable can't carry, so it
+        // is read from the same bytes as plain JSON.
+        let rawMCP = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["mcp"]
+        let mcp: ExtensionMCP
+        switch ExtensionMCP.parse(rawMCP) {
+        case .success(let parsed):  mcp = parsed
+        case .failure(let failure): return .failure(failure)
+        }
 
         return .success(ExtensionManifest(
             id: decoded.id,
@@ -322,7 +364,57 @@ struct ExtensionManifest: Equatable {
             mode: mode,
             capabilities: capabilities,
             surfaces: surfaces,
-            description: (decoded.description ?? "").trimmingCharacters(in: .whitespacesAndNewlines)))
+            description: (decoded.description ?? "").trimmingCharacters(in: .whitespacesAndNewlines),
+            // Clamped rather than refused, like the poll interval: never
+            // shorter than the default, never long enough to hide a hang.
+            handshakeSeconds: min(max(decoded.handshakeSeconds ?? defaultHandshakeSeconds,
+                                      defaultHandshakeSeconds), maximumHandshakeSeconds),
+            mcp: mcp,
+            debug: debug))
+    }
+
+    // Refused when wrong, like every other field: the id goes to the
+    // extension as an action, so it follows the protocol's name rule.
+    static func debugEntries(_ raw: [Decoded.Debug]) -> Result<[DebugEntry], ParseFailure> {
+        guard raw.count <= maxDebugEntries else {
+            return .failure(.invalidDebug("more than \(maxDebugEntries) entries"))
+        }
+        var seen = Set<String>()
+        var entries: [DebugEntry] = []
+        for item in raw {
+            guard let id = item.id, ServiceProtocol.FeedPost.isName(id) else {
+                return .failure(.invalidDebug("an entry's id must be 1 to 64 of A-Z a-z 0-9 - _ . :"))
+            }
+            let label = (item.label ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !label.isEmpty, label.count <= maxDebugLabel else {
+                return .failure(.invalidDebug("\"\(id)\" needs a label of 1 to \(maxDebugLabel) characters"))
+            }
+            guard isPlainLabel(label) else {
+                return .failure(.invalidDebug("\"\(id)\" has a label with control, direction or stacked mark characters"))
+            }
+            guard seen.insert(id).inserted else { return .failure(.invalidDebug("\"\(id)\" appears twice")) }
+            entries.append(DebugEntry(id: id, label: label))
+        }
+        return .success(entries)
+    }
+
+    // A label is drawn in the app's menu, so it can't carry anything that
+    // moves or reorders the text around it: control and bidi characters, or a
+    // grapheme stacked with marks until it overflows its line.
+    static let maxCombiningMarks = 4
+
+    static func isPlainLabel(_ label: String) -> Bool {
+        let bidi: Set<UInt32> = [0x200E, 0x200F, 0x202A, 0x202B, 0x202C, 0x202D, 0x202E,
+                                 0x2066, 0x2067, 0x2068, 0x2069]
+        for scalar in label.unicodeScalars {
+            if CharacterSet.controlCharacters.contains(scalar) || bidi.contains(scalar.value) { return false }
+        }
+        return label.allSatisfy { $0.unicodeScalars.count - 1 <= maxCombiningMarks }
+    }
+
+    // The extension's name as a menu heading, which has no length rule of its own.
+    static func clippedDebugHeading(_ name: String) -> String {
+        name.count <= maxDebugLabel ? name : String(name.prefix(maxDebugLabel - 1)) + "…"
     }
 
     // The decoder's own description names the field, which is the one thing a
@@ -340,8 +432,9 @@ struct ExtensionManifest: Equatable {
 
     // Optionality lives here rather than on the model, so every caller of
     // ExtensionManifest gets settled values and the defaults are stated once.
-    private struct Decoded: Decodable {
+    struct Decoded: Decodable {
         struct Tab: Decodable { let label: String? }
+        struct Debug: Decodable { let id: String?; let label: String? }
         struct Refresh: Decodable {
             let onOpen: Bool?
             let intervalSeconds: Int?
@@ -361,6 +454,8 @@ struct ExtensionManifest: Equatable {
         let capabilities: [String]?
         let surfaces: [String]?
         let description: String?
+        let handshakeSeconds: Double?
+        let debug: [Debug]?
     }
 }
 
@@ -564,18 +659,29 @@ enum ConfigKind: Equatable {
 }
 
 // What an extension may ask the app for. The app can only enforce what passes
-// through it (signals, events and feed events) and refuses those unless they
-// were granted. `bluetooth` is a declaration for review and the install prompt,
-// not a gate: a child process inherits the app's TCC access whether it declared
-// it or not.
+// through it (signals, events, feed events, MCP and notes into sessions) and
+// refuses those unless they were granted. `bluetooth` and `localnetwork` are declarations for review and
+// the install prompt, not gates: a child process inherits the app's TCC access
+// whether it declared it or not.
 enum ExtensionCapability: String, CaseIterable, Equatable {
     case bluetooth
+    // Find and connect to other Macs on the network (Bonjour, then TCP). The
+    // usage string and Bonjour type are the app's, in Info.plist.
+    case localnetwork
     case signalPresence = "signal:presence"
     case eventIdle = "event:idle"
     case eventPanel = "event:panel"
     case eventSession = "event:session"
     case eventNudge = "event:nudge"
     case feed
+    // Offer tools and event types to MCP clients through stack-nudge's server,
+    // as the manifest's `mcp` block declares (ExtensionMCP).
+    case mcp
+    // Hear when a setting changes, from Settings or an MCP client.
+    case eventSettings = "event:settings"
+    // Have the app write a note into an agent session, once the user has
+    // pressed ⏎ on a feed event naming it (SessionDelivery).
+    case sessionDeliver = "session:deliver"
 
     // The capability that gates an `event` or `signal` message by its name, so
     // the supervisor can check one without a table of its own.
