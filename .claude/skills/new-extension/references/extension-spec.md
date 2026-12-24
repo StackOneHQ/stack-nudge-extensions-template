@@ -1,7 +1,8 @@
 # stack-nudge extensions, the parts you need to write one
 
 Distilled from StackOneHQ/stack-nudge `docs/extensions.md` and
-`docs/design/service-extensions.md` at commit `03b559a`. Those are the spec. If
+`docs/design/service-extensions.md` at commit `03b559a`, with key presses on a
+service's tab from `cb208a1`. Those are the spec. If
 anything here disagrees with them, they win: read the original section before
 relying on an edge case, and refresh this file when the spec changes.
 
@@ -180,12 +181,14 @@ above `view`, a list compiled into the app. Validation refuses a service at
 long-running process. Newline-delimited JSON both ways:
 
 - in: `hello` (with the granted capabilities), `config` (again whenever settings
-  change), `event`, `ping`, `stop`
+  change), `event`, `action`, `ping`, `stop`
 - out: `ready` (answering `hello`, within `handshakeSeconds`), `document`,
   `signal`, `feed`, `pong`, `choices`
 
-A service can't take key presses yet, so anything triggered from a tab means a
-view extension. Read `extensions/away` in StackOneHQ/stack-nudge and
+A key press on a service's tab is sent to the running process as
+`{"type": "action", "id": "open", "row": "h1"}`, from stack-nudge 2.11.0. Nothing
+is sent while it's starting or restarting, or before a restarted process has sent
+its first document. Read `extensions/away` in StackOneHQ/stack-nudge and
 `docs/design/service-extensions.md` before writing one.
 
 ## Validation and packaging
